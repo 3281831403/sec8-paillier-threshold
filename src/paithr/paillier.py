@@ -65,7 +65,7 @@ def _delta(count):
 
 def _coefficients(seed, threshold):
     values = []
-    for degree in range(1, threshold + 1):
+    for degree in range(1, threshold):
         digest = hashlib.sha256(
             b"paithr-coeff|" + seed + threshold.to_bytes(2, "big") + degree.to_bytes(2, "big")
         ).digest()
@@ -76,7 +76,7 @@ def _coefficients(seed, threshold):
 def _evaluate(coefficients, index):
     value = 0
     for coefficient in reversed(coefficients):
-        value = value * index - coefficient
+        value = value * index + coefficient
     return value
 
 
@@ -110,7 +110,7 @@ def keygen(seed, threshold, count):
     if generator == 0:
         raise ValueError("invalid seed")
     helper = _l_function(pow(generator, lam, square), modulus)
-    mu = pow(lam, -1, modulus)
+    mu = pow(helper, -1, modulus)
     return {
         "seed": seed,
         "public": {
@@ -165,16 +165,20 @@ def verify_share(public, commitments, share):
         raise ValueError("invalid share")
     index = share.get("index")
     value = share.get("value")
-    if type(index) is not int or not (1 <= index <= public["count"]):
+    if type(index) is not int:
         raise ValueError("invalid share")
-    if type(value) is not int or value < 0:
+    if index == 0:
         raise ValueError("invalid share")
+    if type(value) is not int:
+        raise ValueError("invalid share")
+    if not (1 <= index <= public["count"]) or value < 0:
+        return False
     square = public["n"] ** 2
     left = pow(public["g"], value, square)
     right = 1
     power = 1
     for commitment in commitments:
-        right = right * commitment % square
+        right = right * pow(commitment, power, square) % square
         power = power * index % public["n"]
     return left == right
 
@@ -195,7 +199,7 @@ def encrypt(public, message, nonce):
         if randomiser > 1 and math.gcd(randomiser, modulus) == 1:
             break
         salt += 1
-    return pow(public["g"], message, square) * pow(randomiser, 2, square) % square
+    return pow(public["g"], message, square) * pow(randomiser, modulus, square) % square
 
 
 def add_ciphertexts(public, left, right):
@@ -234,6 +238,8 @@ def add_partial(state, share, commitments):
     if not verify_share(public, commitments, share):
         raise ValueError("invalid share")
     index = share["index"]
+    if index in state["seen"]:
+        raise ValueError("duplicate share")
     delta = _delta(public["count"])
     partial = pow(state["ciphertext"], 2 * delta * share["value"], public["n"] ** 2)
     advanced = dict(state)
@@ -258,7 +264,7 @@ def seal_decryption(state):
     if not isinstance(state, dict) or state.get("phase") != "opened":
         raise ValueError("bad phase")
     public = state["public"]
-    if len(state["partials"]) < 1:
+    if len(state["partials"]) < public["threshold"]:
         raise ValueError("not enough partials")
     square = public["n"] ** 2
     subset = [item["index"] for item in state["partials"]]
@@ -287,8 +293,8 @@ def combine_decryption(state):
         raise ValueError("invalid combined value")
     delta = _delta(public["count"])
     lifted = _l_function(combined, modulus)
-    message = lifted * pow(2 * delta * delta, -1, modulus) % modulus
-    message = message % modulus
+    message = lifted * public["mu"] % modulus
+    message = message * pow(2 * delta * delta, -1, modulus) % modulus
     if not (0 <= message <= _MAX_MESSAGE):
         raise ValueError("invalid message")
     return message
